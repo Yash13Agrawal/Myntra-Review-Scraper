@@ -1,3 +1,4 @@
+import logging
 import os
 import streamlit as st
 from dotenv import load_dotenv
@@ -6,7 +7,7 @@ load_dotenv()
 
 from src.cloud_io import MongoIO
 from src.constants import SESSION_PRODUCT_KEY
-from src.scrapper.scrape import ScrapeReviews
+from src.scrapper.scrape import ScrapeReviews, ScrapeStopped
 from src.ui_theme import inject_theme
 
 st.set_page_config(
@@ -35,8 +36,7 @@ st.markdown(
 with st.sidebar:
     st.markdown("### 🛍️ Quick Tips")
     st.caption(
-        "Use **generate analysis** in the sidebar to inspect previously stored MongoDB "
-        "collections or explore the built-in sample dataset (`data.csv`) instantly."
+        "Open **generate analysis** in the sidebar to explore previously saved reviews."
     )
     has_mongo = bool(os.getenv("MONGO_DB_URL") or os.getenv("MONGODB_URL"))
     if has_mongo:
@@ -98,6 +98,7 @@ if scrape_clicked:
         st.error("Please enter a product keyword before scraping.")
     else:
         scrapped_data = None
+        scrapper = None
         with st.spinner(f"Scraping up to {int(no_of_products)} product(s) for '{product}'…"):
             try:
                 scrapper = ScrapeReviews(
@@ -105,11 +106,20 @@ if scrape_clicked:
                     no_of_products=int(no_of_products),
                 )
                 scrapped_data = scrapper.get_review_data()
-            except Exception as exc:
-                st.error(
-                    f"Live scraping failed ({exc}). Myntra sometimes blocks headless browsers — "
-                    "you can still explore the **generate analysis** page using the sample dataset."
-                )
+            except ScrapeStopped as exc:
+                st.warning(str(exc))
+            except Exception:
+                if scrapper is None:
+                    logging.getLogger(__name__).exception("Could not start the review browser.")
+                    st.error("The browser could not start. See the deployment logs for details.")
+                else:
+                    st.error(f"Collection failed during {scrapper.report.stage.lower()}. See the deployment logs for details.")
+
+        if scrapped_data is None:
+            if scrapper is not None:
+                with st.expander("Search diagnostics", expanded=True):
+                    st.text(scrapper.report.summary())
+            st.caption("Open **generate analysis** to explore previously saved reviews.")
 
         if scrapped_data is not None and not scrapped_data.empty:
             st.session_state["data"] = True

@@ -1,3 +1,6 @@
+import logging
+from dataclasses import dataclass
+from selenium.common.exceptions import WebDriverException
 from flask import request
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -8,6 +11,34 @@ import os, sys
 import time
 from selenium.webdriver.chrome.options import Options
 from urllib.parse import quote
+
+
+logger = logging.getLogger(__name__)
+
+
+class ScrapeStopped(Exception):
+    """A collection run stopped with an explanation suitable for the UI."""
+
+
+@dataclass
+class ScrapeReport:
+    stage: str = "Product search"
+    page_title: str = ""
+    product_links: int | None = None
+    products_checked: int = 0
+    review_links: int = 0
+    review_rows: int = 0
+
+    def summary(self):
+        links = "not counted" if self.product_links is None else self.product_links
+        return (
+            f"Last step: {self.stage}\n"
+            f"Page title: {self.page_title or '(unavailable)'}\n"
+            f"Product links found: {links}\n"
+            f"Products checked: {self.products_checked}\n"
+            f"Review links found: {self.review_links}\n"
+            f"Review rows read: {self.review_rows}"
+        )
 
 
 class ScrapeReviews:
@@ -29,6 +60,18 @@ class ScrapeReviews:
 
         self.product_name = product_name
         self.no_of_products = no_of_products
+        self.report = ScrapeReport()
+
+    def _open_page(self, url, stage, wait_seconds=0):
+        self.report.stage = stage
+        self.report.page_title = ""
+        self.driver.get(url)
+        if wait_seconds:
+            time.sleep(wait_seconds)
+        title = " ".join(self.driver.title.split())[:160]
+        self.report.page_title = title
+        if title.casefold().startswith(("access denied", "403 forbidden", "403 - forbidden")):
+            raise ScrapeStopped(f"The {stage.lower()} page reported that access was denied. Collection stopped.")
 
     def scrape_product_urls(self, product_name):
         try:
@@ -38,15 +81,9 @@ class ScrapeReviews:
             encoded_query = quote(search_string)
             # Navigate to the URL
             url = f"https://www.myntra.com/{search_string}?rawQuery={encoded_query}"
-            self.driver.get(url)
-            time.sleep(5)
-            
-            print(f"DEBUG: Navigated to {url}")
-            print(f"DEBUG: Page Title is '{self.driver.title}'")
+            self._open_page(url, "Product search", wait_seconds=5)
             
             myntra_text = self.driver.page_source
-            print(f"DEBUG: Page source length: {len(myntra_text)}")
-            
             myntra_html = bs(myntra_text, "html.parser")
             pclass = myntra_html.findAll("ul", {"class": "results-base"})
 
@@ -60,14 +97,15 @@ class ScrapeReviews:
 
             return product_urls
 
+        except ScrapeStopped:
+            raise
         except Exception as e:
             raise CustomException(e, sys)
 
     def extract_reviews(self, product_link):
         try:
             productLink = "https://www.myntra.com/" + product_link
-            self.driver.get(productLink)
-            time.sleep(2)
+            self._open_page(productLink, "Product details", wait_seconds=2)
             prodRes = self.driver.page_source
             prodRes_html = bs(prodRes, "html.parser")
             title_h = prodRes_html.findAll("title")
@@ -94,9 +132,11 @@ class ScrapeReviews:
                 "a", {"class": "detailed-reviews-allReviews"}
             )
 
-            if not product_reviews:
+            if not product_reviews or not product_reviews.get("href"):
                 return None
             return product_reviews
+        except ScrapeStopped:
+            raise
         except Exception as e:
             raise CustomException(e, sys)
         
@@ -131,7 +171,7 @@ class ScrapeReviews:
         try:
             t2 = product_reviews["href"]
             Review_link = "https://www.myntra.com" + t2
-            self.driver.get(Review_link)
+            self._open_page(Review_link, "Customer reviews")
             
             self.scroll_to_load_reviews()
             
@@ -142,6 +182,7 @@ class ScrapeReviews:
                 "div", {"class": "detailed-reviews-userReviewsContainer"}
             )
 
+            user_rating = []
             for i in review:
                 user_rating = i.findAll(
                     "div", {"class": "user-review-main user-review-showRating"}
@@ -201,6 +242,8 @@ class ScrapeReviews:
 
             return review_data
 
+        except ScrapeStopped:
+            raise
         except Exception as e:
             raise CustomException(e, sys)
         
@@ -212,55 +255,46 @@ class ScrapeReviews:
 
     def get_review_data(self) -> pd.DataFrame:
         try:
-            # search_string = self.request.form["content"].replace(" ", "-")
-            # no_of_products = int(self.request.form["prod_no"])
-
             product_urls = self.scrape_product_urls(product_name=self.product_name)
+            self.report.product_links = len(product_urls)
+            if not product_urls:
+                raise ScrapeStopped("The search page returned no recognizable product links.")
 
             product_details = []
-
-            review_len = 0
-
-
-            while review_len < self.no_of_products and review_len < len(product_urls):
-                product_url = product_urls[review_len]
-                print(f"--> [Product {review_len + 1}/{self.no_of_products}] Navigating to product details page...")
+            for product_url in product_urls:
+                self.report.products_checked += 1
                 review = self.extract_reviews(product_url)
+                if review is None:
+                    continue
 
-                if review:
-                    print(f"    [Product {review_len + 1}/{self.no_of_products}] Extracting reviews and scrolling...")
-                    product_detail = self.extract_products(review)
-                    if product_detail is not None and not product_detail.empty:
-                        product_details.append(product_detail)
-                        review_len += 1
-                        print(f"    [Product {review_len + 1}/{self.no_of_products}] Successfully scraped {len(product_detail)} reviews.")
-                    else:
-                        print(f"    [Product {review_len + 1}/{self.no_of_products}] No reviews found or extraction failed, skipping...")
-                        product_urls.pop(review_len)
-                else:
-                    print(f"    [Product {review_len + 1}/{self.no_of_products}] No review link found, skipping...")
-                    product_urls.pop(review_len)
+                self.report.review_links += 1
+                frame = self.extract_products(review)
+                if frame.empty:
+                    continue
 
-            self.driver.quit()
+                self.report.review_rows += len(frame)
+                product_details.append(frame)
+                if len(product_details) >= self.no_of_products:
+                    break
 
+            if not self.report.review_links:
+                raise ScrapeStopped("The product pages checked had no recognizable review links.")
             if not product_details:
-                raise Exception("No reviews could be scraped. This can happen if Myntra blocked the request or no reviews exist for the search query.")
+                raise ScrapeStopped("The review pages opened, but no review rows could be read.")
 
+            self.report.stage = "Saving collected reviews to CSV"
             data = pd.concat(product_details, axis=0)
-            
             data.to_csv("data.csv", index=False)
-            
-            return data   # For running Streamlit app, you can return the data as dataframe directly
-                
-            # For running Flask app, you can return the columns and values separately. Uncomment the following lines:
+            return data
 
-            # columns = data.columns
-
-            # values = [[data.loc[i, col] for col in data.columns ] for i in range(len(data)) ]
-            
-            # return columns, values
-        
-    
-
-        except Exception as e:
-            raise CustomException(e, sys)
+        except ScrapeStopped as exc:
+            logger.warning("%s\n%s", exc, self.report.summary())
+            raise
+        except Exception:
+            logger.exception("Review collection failed.\n%s", self.report.summary())
+            raise
+        finally:
+            try:
+                self.driver.quit()
+            except WebDriverException:
+                logger.warning("The browser session could not be closed.", exc_info=True)
