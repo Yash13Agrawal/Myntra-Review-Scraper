@@ -90,11 +90,7 @@ with st.sidebar:
     else:
         st.info("No MongoDB collections yet. Using the sample dataset or scrape a product first.")
 
-default_product = (
-    st.session_state.get(SESSION_PRODUCT_KEY)
-    if st.session_state.get("data")
-    else None
-)
+default_product = st.session_state.get(SESSION_PRODUCT_KEY)
 default_index = 0
 if default_product in options:
     default_index = options.index(default_product)
@@ -116,6 +112,7 @@ else:
         try:
             mongo_con = MongoIO()
             data = mongo_con.get_reviews(product_name=selected_source)
+            st.caption("Showing previously saved reviews from MongoDB Atlas.")
             render_analysis(data, selected_source)
         except Exception as exc:
             st.error(f"Could not load reviews for '{selected_source}' from MongoDB: {exc}")

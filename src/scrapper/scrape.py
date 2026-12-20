@@ -70,6 +70,8 @@ class ScrapeReviews:
             time.sleep(wait_seconds)
         title = " ".join(self.driver.title.split())[:160]
         self.report.page_title = title
+        if title.casefold() == "site maintenance":
+            raise ScrapeStopped(f"Myntra returned its Site Maintenance page during {stage.lower()}. Live collection stopped.")
         if title.casefold().startswith(("access denied", "403 forbidden", "403 - forbidden")):
             raise ScrapeStopped(f"The {stage.lower()} page reported that access was denied. Collection stopped.")
 
