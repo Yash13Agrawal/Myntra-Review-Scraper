@@ -1,5 +1,7 @@
 # 🛍️ Myntra Review Scraper
 
+**[Live Demo](https://myntra-review-scraper.streamlit.app)** *(Open **generate analysis** in the sidebar to explore **1,600+ reviews across 16 MongoDB Atlas collections**. Note: Myntra restricts automated scraping from cloud datacenter IPs, so live scraping runs locally while the deployed app serves the live analytics archive.)*
+
 A full-stack web scraper that extracts and analyzes customer reviews from [Myntra](https://www.myntra.com/) — India's leading fashion e-commerce platform. Built with **Selenium**, **Streamlit**, and **MongoDB**, it provides interactive dashboards with **Plotly** visualizations for review sentiment analysis.
 
 ---

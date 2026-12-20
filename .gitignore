@@ -166,3 +166,6 @@ cython_debug/
 .idea
 /tests
 *.csv
+
+# Private study / interview notes
+INTERVIEW_GUIDE.md
